@@ -12,7 +12,7 @@ from ncrf import ChampLasso, fit_ncrf, NCRF, NCRFEstimator
 from ncrf._solvers.champ_lasso import ChampLassoHistory
 from ncrf.tests.fetch import load
 
-from eelbrain import Case, Categorial, NDVar, concatenate
+from eelbrain import Case, Categorial, Datalist, Dataset, NDVar, concatenate
 from eelbrain.testing import assert_dataobj_equal
 
 #: Regularization of the reference fits on the 2 trials of the test data. The data
@@ -144,14 +144,38 @@ def test_ncrf(monkeypatch):
     assert_dataobj_equal(result_no_mp.model.h, result.model.h)
 
     # validate sets the length of the default validation windows, and can not be combined with a Splits object
-    cvs = []
-    monkeypatch.setattr(NCRFEstimator, 'fit', lambda self, data, solver, cv, **kwargs: cvs.append(cv))
+    datas, cvs = [], []
+    monkeypatch.setattr(NCRFEstimator, 'fit', lambda self, data, solver, cv, **kwargs: (datas.append(data), cvs.append(cv)))
     fit_ncrf(meg, stim, fwd, emptyroom, tstop=0.2, validate=0.1)
     assert cvs[0].validate == 0.1
     n = len(meg.time)
     splits = split_data(np.array([[0, n], [n, 2 * n]]), partitions=3, test=0)
     with pytest.raises(ValueError, match="the Splits object defines its own validation sets"):
         fit_ncrf(meg, stim, fwd, emptyroom, tstop=0.2, n_splits=splits, validate=0.1)
+
+    # meg and stim can be names of items in a Dataset
+    fit_ncrf(meg, [stim, stim2], fwd, emptyroom, tstop=0.2)
+    fit_ncrf('meg', ['stim', 'stim2'], fwd, emptyroom, tstop=0.2, data=Dataset({'meg': meg, 'stim': stim, 'stim2': stim2}))
+    assert datas[-1].design.stim_names == ['stim', 'stim2']
+    for (y, x), (y_ref, x_ref) in zip(datas[-1], datas[-2]):
+        np.testing.assert_array_equal(y, y_ref)
+        np.testing.assert_array_equal(x, x_ref)
+
+    # trials of unequal length are lists, with one list of trials for each predictor (as in eelbrain.boosting)
+    meg_trials = [meg[0], meg[1].sub(time=(0, 4))]
+    stim_trials, stim2_trials = ([x[0], x[1].sub(time=(0, 4))] for x in (stim, stim2))
+    fit_ncrf(meg_trials, [stim_trials, stim2_trials], fwd, emptyroom, tstop=0.2, scale=None)
+    assert datas[-1].design.stim_names == [stim.name, stim2.name]
+    n_lags = round(0.2 / meg.time.tstep)
+    assert list(datas[-1].segment_n_samples.values()) == [len(y.time) - n_lags + 1 for y in meg_trials]
+    # a single predictor is a list with one item, or a Datalist
+    for x in ([stim_trials], Datalist(stim_trials)):
+        fit_ncrf(meg_trials, x, fwd, emptyroom, tstop=0.2, scale=None)
+        assert datas[-1].design.stim_names == [stim.name]
+        assert len(datas[-1].segment_n_samples) == 2
+    # one item per trial is not the layout of the predictors
+    with pytest.raises(ValueError, match="not all predictors have the same time dimension and cases"):
+        fit_ncrf(meg_trials, [[stim_trials[0], stim2_trials[0]], [stim_trials[1], stim2_trials[1]]], fwd, emptyroom, tstop=0.2)
 
 
 @pytest.mark.slow

@@ -34,10 +34,15 @@ run
 ```python
 result = fit_ncrf(meg, stim, lead_field, noise_covariance, mu='auto', tstop=1.0, basis_stride=2, n_splits=3, scale='l1')
 ```
-to perform a 3-fold cross-validation and then construct the model for 1s long TRF with the regularization weight among the given range that gives least generalization error. The signature of the ``meg`` and ``stim`` could be as follows:
+to perform a 3-fold cross-validation and then construct the model for 1s long TRF with the regularization weight among the given range that gives least generalization error. ``stim`` has the layout of ``x`` in Eelbrain's ``boosting``, with one item per predictor. For trials of equal length, the signature of the ``meg`` and ``stim`` could be as follows:
 
-    [        megA (case, sensor, time),                       megB (case, sensor, time),               ...]
-    [[featA1 (case, time), featA2 (case, time), ...], [featB1 (case, time), featB2 (case, time), ...], ...]
+     meg (case, sensor, time)
+    [feat1 (case, time), feat2 (case, time), ...]
+
+and for trials A, B, ... of unequal length:
+
+    [        megA (sensor, time),             megB (sensor, time),       ...]
+    [[feat1A (time), feat1B (time), ...], [feat2A (time), feat2B (time), ...], ...]
 
 For more options, please look at the docstring. The learned TRF, `h` can be retrieved using:
 ```python

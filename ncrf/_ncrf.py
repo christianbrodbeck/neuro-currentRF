@@ -1,9 +1,8 @@
 """High-level orchestration for preparing inputs and fitting an NCRF model.
 
-This module is the public entrypoint for the library. It normalizes the
-different supported input layouts, derives stimulus scaling metadata, prepares
-:class:`RegressionData`, and then delegates candidate selection and fitting to
-:class:`NCRFEstimator`.
+This module is the public entrypoint for the library. It prepares
+:class:`RegressionData` from the inputs, and then delegates candidate selection
+and fitting to :class:`NCRFEstimator`.
 """
 # Authors: Proloy Das <email:proloyd94@gmail.com>
 #          Christian Brodbeck <email:brodbecc@mcmaster.ca>
@@ -11,11 +10,9 @@ different supported input layouts, derives stimulus scaling metadata, prepares
 # License: BSD (3-clause)
 from __future__ import annotations
 
-import collections
 from collections.abc import Sequence
-from typing import TypeAlias
 
-from eelbrain import Datalist, NDVar, Splits
+from eelbrain import Datalist, Dataset, NDVar, Splits
 
 from ._crossvalidation import CrossValidation
 from ._data import RegressionData
@@ -25,14 +22,9 @@ from ._source_basis import ScalingArg, SourceBasis
 from ._typing import MuArg, NoiseArg, ScaleArg
 
 
-StimulusInput: TypeAlias = NDVar | Sequence[NDVar]
-TrialStimulusInput: TypeAlias = StimulusInput | Sequence[StimulusInput]
-MegInput: TypeAlias = NDVar | Sequence[NDVar]
-
-
 def fit_ncrf(
-        meg: MegInput,
-        stim: TrialStimulusInput,
+        meg: NDVar | list[NDVar] | str,
+        stim: NDVar | Datalist | str | Sequence[NDVar | list[NDVar] | str],
         lead_field: NDVar,
         noise: NoiseArg,
         tstart: float | Sequence[float] = 0,
@@ -56,6 +48,7 @@ def fit_ncrf(
         source_basis_scaling: ScalingArg = None,
         compute_explained_variance: bool = False,
         gamma_update: str = 'full',
+        data: Dataset | None = None,
 ) -> NCRFFit:
     r"""One shot function for cortical TRF localization.
 
@@ -68,13 +61,12 @@ def fit_ncrf(
         Observed data. A single contiguous segment can be passed as an
         :class:`eelbrain.NDVar` with ``sensor`` and ``time`` dimensions, equal-length
         trials can be packed into an NDVar with a ``case`` dimension, and unequal-length
-        segments can be supplied as a sequence (e.g., :class:`list` of
-        :class:`eelbrain.NDVar`).
+        trials can be supplied as a :class:`list` of :class:`eelbrain.NDVar`.
     stim
-        One or more predictors corresponding to each item in ``meg``. Predictors can
-        be supplied as one NDVar per segment or as nested sequences when each segment
-        has multiple predictors. Individual predictors may have only a ``time`` axis or
-        one additional feature dimension before ``time``.
+        Predictors, matching the layout of ``meg`` in trials and case/time axis.
+        With ``meg=[meg_trial_1, meg_trial_2, ...]``, use
+        ``stim=[[stim_1_trial_1, stim_1_trial_2]]`` or
+        ``stim=[[stim_1_trial_1, stim_1_trial_2, ...], [stim_2_trial_1, ...], ...]``.
     lead_field
         Forward solution a.k.a. lead-field matrix.
     noise
@@ -170,6 +162,9 @@ def fit_ncrf(
         Parameterization of the source covariances learned in the Champagne
         iterations: ``'full'`` (unrestricted, the default), ``'diagonal'`` or
         ``'scalar'`` (see :class:`~ncrf.ChampLasso`).
+    data
+        If provided, ``meg`` and ``stim`` can be specified as strings for items
+        in ``data``.
 
     Returns
     -------
@@ -201,14 +196,20 @@ def fit_ncrf(
 
         fit_ncrf(y, [x_attended, x_unattended], fwd, cov)
 
-    Multiple data segments can also be specified as list. E.g., if ``y1`` and
-    ``y2`` are responses to stimuli ``x1`` and ``x2``, respoectively::
+    Trials of unequal length are specified as lists, with one list of trials for
+    each predictor. E.g., if ``y1`` and ``y2`` are responses to stimuli ``x1`` and
+    ``x2``, respectively::
 
-        fit_ncrf([y1, y2], [x1, x2], fwd, cov)
+        fit_ncrf([y1, y2], [[x1, x2]], fwd, cov)
 
     And with multiple predictors::
 
-        fit_ncrf([y1, y2], [[x1_attended, x1_unattended], [x2_attended, x2_unattended]], fwd, cov)
+        fit_ncrf([y1, y2], [[x1_attended, x2_attended], [x1_unattended, x2_unattended]], fwd, cov)
+
+    With the data in a :class:`eelbrain.Dataset`, ``meg`` and ``stim`` can be
+    the names of its items::
+
+        fit_ncrf('meg', ['attended', 'unattended'], fwd, cov, data=data)
 
     For complete workflows, see the gallery examples
     :ref:`Volume Source Example <sphx_glr_auto_examples_00_example-vol-src.py>`
@@ -225,28 +226,7 @@ def fit_ncrf(
     if source_basis_std is None and source_basis_scaling is not None:
         raise ValueError(f"{source_basis_scaling=} without source_basis_std: the scaling only applies to a source basis")
 
-    # bring meg/stim into the layout of RegressionData.from_data: trials along a
-    # case dimension or in a Datalist, and predictors as separate items
-    if isinstance(meg, NDVar):
-        y, x = meg, stim
-    elif isinstance(meg, collections.abc.Sequence):
-        if len(stim) != len(meg) or len(meg) == 0:
-            raise ValueError(f"{meg=}, {stim=}: need one stim item for each of at least one meg item")
-        stim_is_single = isinstance(stim[0], NDVar)
-        trials = []  # [[trial_1_meg, trial_1_stim_1, trial_1_stim_2, ...], ...]
-        for meg_chunk, stim_chunk in zip(meg, stim):
-            if isinstance(stim_chunk, NDVar) != stim_is_single:
-                raise ValueError(f"{stim=}: inconsistent element types (NDVar/list)")
-            chunk = [meg_chunk, stim_chunk] if stim_is_single else [meg_chunk, *stim_chunk]
-            if len({len(v) if v.has_case else None for v in chunk}) > 1:
-                raise ValueError(f"{meg=}, {stim=}: inconsistent number of cases")
-            trials.extend(zip(*chunk) if meg_chunk.has_case else [chunk])
-        y, *x = (Datalist(list(v)) for v in zip(*trials))
-        if stim_is_single:
-            x = x[0]
-    else:
-        raise TypeError(f"meg={meg!r}")
-    ds = RegressionData.from_data(y, x, tstart, tstop, basis_stride, scale, basis_std=basis_std)
+    ds = RegressionData.from_data(meg, stim, tstart, tstop, basis_stride, scale, basis_std=basis_std, data=data)
 
     # the estimator trims the forward model to the noise channels, and its fit()
     # trims further to the sensors of the data

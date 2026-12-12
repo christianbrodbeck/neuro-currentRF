@@ -70,6 +70,9 @@ API changes
   ``validate=0.05 / 1.05`` reproduces the earlier windows to within one sample.
 - **Fit metrics are averages per sample**, in the units of the whitened
   responses (as is :meth:`~ncrf.NCRF.predict` with ``whitened=True``).
+- **API**: :func:`~ncrf.fit_ncrf` now mirrors :func:`eelbrain.boosting`:
+  ``stim`` takes a list of trials for each predictor, and a data can be supplied
+  through the ``data`` argument as :class:`eelbrain.Dataset`.
 - **Lower-level API:** :meth:`~ncrf.RegressionData.from_data` takes the same
   input layout as :func:`eelbrain.boosting` and lost its ``stim_is_single``
   argument; ``samples`` and ``timeslice()`` are replaced by ``blocks`` and
